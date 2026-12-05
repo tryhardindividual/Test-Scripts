@@ -1,0 +1,1045 @@
+-- ============================================================
+-- Blox Fruits — Auto Bounty (v11)
+-- SkipFruits + DodgeSkills are HARDCODED — config values ignored.
+-- Webhooks and BountyLock fully wired.
+-- ============================================================
+
+-- HARDCODED — not modifiable via loader
+local DEFAULT_SKIP_FRUITS = {"Kitsune-Kitsune", "Buddha-Buddha", "Leopard-Leopard", "Yeti-Yeti"}
+local DEFAULT_DODGE_SKILLS = {
+    "Kitsune.C","Kitsune.ZTransformed","Ghoul.Grab","Ghoul.Tentacle",
+    "Portal.XInit","Door.X","CursedDualKatana.Z","CursedDualKatana.X",
+    "TrueTripleKatana.Skill2","SoulGuitar.Z","SoulGuitar.XChargeUp",
+}
+
+if not getgenv().ConfigAutoBounty then
+    getgenv().ConfigAutoBounty = {
+        Webhooks = {false, ""},
+        Team = "Pirates",
+        Settings = {
+            SkipRaceV4 = true,
+            SkipRace = {"Shark"},
+            AutoTurnV4 = true,
+            AutoTurnV3 = true,
+            SpectateTarget = true,
+            SkipSeaEvent = true,
+            SafeMode = {true, 30, 50},
+
+            ApproachStyle = "Lerp",
+            ApproachSpeed = 350,
+            StopDistance = 4,
+            SkillRange = 16,
+            EquipTimeout = 0.1,
+            MinSlotGate = 0.15,
+            NoHitTimeout = 5,
+            SkipDuration = 600,
+            AimAssist = true,
+            AimHeightOffset = 1.5,
+            RestoreCamera = true,
+            RestoreDelay = 0.2,
+            HitboxBias = true,
+            LeadTime = 0.12,
+            SkillRemotes = {},
+            SafeZoneNames = {"SafeZone","Safe Zone","SafeZonePart","NoCombat","Peace","Protection","Safe","Spawn","Kingdom","Cafe","Mansion","Trial","Temple"},
+            SafeZonePoints = {},
+            NoTargetsHopDelay = 4,
+            ReexecMode = "url",
+            LoaderUrl = "",
+            LoaderFile = "AutoBounty.lua",
+            AntiAFK = true,
+            Blacklist = {},
+            WeaponNames = { Melee = {}, ["Blox Fruit"] = {}, Sword = {}, Gun = {} },
+            DodgeKey = "Q",
+            RaceTurnKeyV3 = "T",
+            RaceTurnKeyV4 = "Y",
+            SeaEventRadius = 400,
+        },
+        Weapons = {
+            Melee = { true, {true,0.0,0.1}, {true,0.0,0.1}, {true,0.0,0.1} },
+            Sword = { true, {true,0.0,0.1}, {true,0.0,0.1} },
+            Gun   = { true, {true,0.0,0.1}, {true,0.0,0.1} },
+            ["Blox Fruit"] = { true, {true,0.0,0.1}, {true,0.0,0.1}, {true,0.0,0.1}, {true,0.0,0.1}, {true,0.0,0.1} },
+        },
+        BountyLock = {false, 30000000},
+    }
+end
+
+local CFG = getgenv().ConfigAutoBounty
+local S   = CFG.Settings
+S.WeaponNames = S.WeaponNames or { Melee = {}, ["Blox Fruit"] = {}, Sword = {}, Gun = {} }
+S.Blacklist = S.Blacklist or {}
+S.SkillRemotes = S.SkillRemotes or {}
+S.SafeZoneNames = S.SafeZoneNames or {"SafeZone","Protection","Safe"}
+S.SafeZonePoints = S.SafeZonePoints or {}
+S.SkipRace = S.SkipRace or {}
+S.DodgeKey = S.DodgeKey or "Q"
+S.RaceTurnKeyV3 = S.RaceTurnKeyV3 or "T"
+S.RaceTurnKeyV4 = S.RaceTurnKeyV4 or "Y"
+S.SeaEventRadius = S.SeaEventRadius or 400
+S.SafeMode = S.SafeMode or {false, 30, 50}
+S.ApproachSpeed = S.ApproachSpeed or 350
+
+-- HARDCODED — always override, config values ignored
+S.SkipFruits = DEFAULT_SKIP_FRUITS
+S.DodgeSkills = DEFAULT_DODGE_SKILLS
+
+--[[ MODULE: Services ]]
+local Players      = game:GetService("Players")
+local RunService   = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Workspace    = game:GetService("Workspace")
+local VirtualUser  = game:GetService("VirtualUser")
+local TeleportSvc  = game:GetService("TeleportService")
+local HttpService  = game:GetService("HttpService")
+local RS           = game:GetService("ReplicatedStorage")
+local LP = Players.LocalPlayer
+
+local function getChar() return LP.Character end
+local function getHRP(c) c = c or getChar(); return c and c:FindFirstChild("HumanoidRootPart") end
+local function getHum(c) c = c or getChar(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function getTgtHrp(p) return p and p.Character and p.Character:FindFirstChild("HumanoidRootPart") end
+local function getTgtHum(p) return p and p.Character and p.Character:FindFirstChildOfClass("Humanoid") end
+local function getPlayerData(p) return p and p:FindFirstChild("Data") end
+
+local function pressKey(keyName, hold)
+    local kc = keyName and Enum.KeyCode[keyName]
+    if not kc then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:KeyDown(kc)
+        if hold and hold > 0 then task.wait(hold) else task.wait() end
+        VirtualUser:KeyUp(kc)
+    end)
+end
+
+--[[ MODULE: Webhooks ]]
+local webhookQueue, webhookBusy = {}, false
+local function flushWebhooks()
+    if webhookBusy then return end
+    webhookBusy = true
+    task.spawn(function()
+        while #webhookQueue > 0 do
+            local body = table.remove(webhookQueue, 1)
+            pcall(function()
+                local req = (syn and syn.request) or (http and http.request) or http_request or request
+                if req then
+                    req({Url = CFG.Webhooks[2], Method = "POST",
+                         Headers = {["Content-Type"] = "application/json"}, Body = body})
+                end
+            end)
+            task.wait(1.1)
+        end
+        webhookBusy = false
+    end)
+end
+
+local function sendWebhook(embed)
+    if not CFG.Webhooks or CFG.Webhooks[1] ~= true then return end
+    local url = CFG.Webhooks[2]
+    if not url or url == "" then return end
+    embed.timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ")
+    local ok, body = pcall(function() return HttpService:JSONEncode({embeds = {embed}}) end)
+    if not ok or not body then return end
+    table.insert(webhookQueue, body)
+    flushWebhooks()
+end
+
+--[[ MODULE: Safezone ]]
+local safeZoneParts = {}
+local function refreshSafeZoneParts()
+    local fresh = {}
+    pcall(function()
+        for _, obj in ipairs(Workspace:GetDescendants()) do
+            if obj:IsA("BasePart") then
+                local n = obj.Name:lower()
+                for _, pat in ipairs(S.SafeZoneNames) do
+                    if n:find(pat:lower(), 1, true) then table.insert(fresh, obj); break end
+                end
+            end
+        end
+    end)
+    safeZoneParts = fresh
+end
+task.spawn(function() while true do pcall(refreshSafeZoneParts); task.wait(30) end end)
+
+local function isInSafezone(plr)
+    local char = plr.Character
+    if not char then return false end
+    if char:FindFirstChildOfClass("ForceField") then return true end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return false end
+    local pos = hrp.Position
+    for _, z in ipairs(S.SafeZonePoints) do
+        if (pos - z.center).Magnitude <= z.radius then return true end
+    end
+    for _, part in ipairs(safeZoneParts) do
+        if (pos - part.Position).Magnitude <= (part.Size.Magnitude * 0.75 + 8) then return true end
+    end
+    return false
+end
+
+--[[ MODULE: Data readers ]]
+local function getTargetRace(plr)
+    local data = getPlayerData(plr)
+    local r = data and data:FindFirstChild("Race")
+    if r and typeof(r.Value) == "string" then return r.Value end
+    local ls = plr:FindFirstChild("leaderstats")
+    local lr = ls and (ls:FindFirstChild("Race") or ls:FindFirstChild("RaceV"))
+    if lr then return tostring(lr.Value) end
+    local a = plr:GetAttribute("Race")
+    return a and tostring(a) or nil
+end
+
+local function hasV4Race(plr)
+    local a = plr:GetAttribute("RaceV4")
+    if a ~= nil then return a == true end
+    local data = getPlayerData(plr)
+    if data then
+        for _, name in ipairs({"RaceV4","V4","RaceAwaken","RaceAwakened"}) do
+            local v = data:FindFirstChild(name)
+            if v then
+                if typeof(v.Value) == "boolean" then return v.Value end
+                if typeof(v.Value) == "string" then return v.Value ~= "" and v.Value ~= "None" end
+                if typeof(v.Value) == "number" then return v.Value > 0 end
+            end
+        end
+        local race = data:FindFirstChild("Race")
+        if race and typeof(race.Value) == "string" then
+            local rl = race.Value:lower()
+            if rl:find("v4") or rl:find("awaken") then return true end
+        end
+    end
+    local char = plr.Character
+    if char then
+        local ca = char:GetAttribute("RaceV4")
+        if ca ~= nil then return ca == true end
+        for _, d in ipairs(char:GetDescendants()) do
+            local n = d.Name
+            if n == "V4" or n == "V4Aura" or n:find("V4Aura") or n:find("RaceAwaken") then return true end
+        end
+    end
+    return false
+end
+
+local function getTargetFruitNames(plr)
+    local names = {}
+    local char = plr.Character
+    if not char then return names end
+    local eq = char:FindFirstChildOfClass("Tool")
+    if eq then table.insert(names, eq.Name) end
+    local bp = plr:FindFirstChildOfClass("Backpack")
+    if bp then
+        for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") then table.insert(names, t.Name) end
+        end
+    end
+    return names
+end
+
+local SEA_PAT = {"Terror","SeaBeast","Sea Beast","Leviathan","Kraken","Hydra","Serpent","Ancient"}
+local seaCache, seaCacheAt = {}, 0
+local function refreshSeaCache()
+    if tick() - seaCacheAt < 2 then return end
+    seaCacheAt = tick()
+    seaCache = {}
+    pcall(function()
+        for _, obj in ipairs(Workspace:GetChildren()) do
+            if obj:IsA("Model") then
+                local n = obj.Name
+                for _, pat in ipairs(SEA_PAT) do
+                    if n:find(pat, 1, true) then
+                        local hrp = obj:FindFirstChild("HumanoidRootPart")
+                        if hrp then table.insert(seaCache, hrp.Position) end
+                        break
+                    end
+                end
+            end
+        end
+    end)
+end
+local function isSeaEventNear(pos, radius)
+    refreshSeaCache()
+    for _, sp in ipairs(seaCache) do
+        if (pos - sp).Magnitude <= radius then return true end
+    end
+    return false
+end
+
+--[[ MODULE: Target ]]
+local currentTarget = nil
+local skipped = {}
+local noTargetsSince = nil
+local bountyBefore = nil
+local killConn = nil
+
+local function isBlacklisted(plr)
+    for _, b in ipairs(S.Blacklist) do
+        if plr.Name == b or tostring(plr.UserId) == tostring(b) then return true end
+    end
+    return false
+end
+
+local function isSkipped(plr)
+    local exp = skipped[plr.UserId]
+    if exp and tick() < exp then return true end
+    if exp and tick() >= exp then skipped[plr.UserId] = nil end
+    return false
+end
+
+local function isPvPFlagged(plr)
+    if plr == LP then return false end
+    if isBlacklisted(plr) or isSkipped(plr) then return false end
+    local char = plr.Character
+    local hum  = getTgtHum(plr)
+    if not char or not hum or hum.Health <= 0 then return false end
+    if plr.Team and LP.Team and plr.Team == LP.Team then return false end
+    if plr.TeamColor and LP.TeamColor and plr.TeamColor == LP.TeamColor then return false end
+    if not char:FindFirstChild("HumanoidRootPart") then return false end
+    if isInSafezone(plr) then return false end
+    if S.SkipRaceV4 and hasV4Race(plr) then return false end
+    if #S.SkipRace > 0 then
+        local race = getTargetRace(plr)
+        if race then
+            for _, r in ipairs(S.SkipRace) do
+                if race:lower():find(r:lower(), 1, true) then return false end
+            end
+        end
+    end
+    if #S.SkipFruits > 0 then
+        for _, fname in ipairs(getTargetFruitNames(plr)) do
+            local a = fname:lower():gsub("%-",""):gsub("%s","")
+            for _, f in ipairs(S.SkipFruits) do
+                local b = f:lower():gsub("%-",""):gsub("%s","")
+                if a == b or a:find(b, 1, true) then return false end
+            end
+        end
+    end
+    if S.SkipSeaEvent then
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp and isSeaEventNear(hrp.Position, S.SeaEventRadius) then return false end
+    end
+
+    local data = getPlayerData(plr)
+    if data then
+        local pvp = data:FindFirstChild("PvP") or data:FindFirstChild("PVP")
+        if pvp and typeof(pvp.Value) == "boolean" and pvp.Value then return true end
+        local b = data:FindFirstChild("Bounty")
+        if b and tonumber(b.Value) and tonumber(b.Value) > 0 then return true end
+        local lv = data:FindFirstChild("Level") or data:FindFirstChild("Lvl")
+        if lv and tonumber(lv.Value) and tonumber(lv.Value) >= 1500 then return true end
+    end
+    local attr = plr:GetAttribute("PvP") or char:GetAttribute("PvP")
+    if attr == true then return true end
+    if plr:FindFirstChild("PvP") or char:FindFirstChild("PvP") then return true end
+    local ls = plr:FindFirstChild("leaderstats")
+    local lb = ls and ls:FindFirstChild("Bounty")
+    if lb and tonumber(lb.Value) and tonumber(lb.Value) > 0 then return true end
+    local ll = ls and (ls:FindFirstChild("Level") or ls:FindFirstChild("Lvl"))
+    if ll and tonumber(ll.Value) and tonumber(ll.Value) >= 1500 then return true end
+    return false
+end
+
+local function distanceTo(plr)
+    local th, my = getTgtHrp(plr), getHRP()
+    if not th or not my then return math.huge end
+    return (th.Position - my.Position).Magnitude
+end
+
+local function acquire()
+    local best, bestD = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if isPvPFlagged(plr) then
+            local d = distanceTo(plr)
+            if d < bestD then best, bestD = plr, d end
+        end
+    end
+    return best
+end
+
+local function peekNext(exclude)
+    local best, bestD = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= exclude and isPvPFlagged(plr) then
+            local d = distanceTo(plr)
+            if d < bestD then best, bestD = plr, d end
+        end
+    end
+    return best
+end
+
+local function readBountyNum()
+    local n = tonumber(HUD and HUD._bounty)
+    if n then return n end
+    local data = getPlayerData(LP)
+    local db = data and data:FindFirstChild("Bounty")
+    if db and tonumber(db.Value) then return tonumber(db.Value) end
+    local ls = LP:FindFirstChild("leaderstats")
+    local lb = ls and ls:FindFirstChild("Bounty")
+    if lb and tonumber(lb.Value) then return tonumber(lb.Value) end
+    return nil
+end
+
+local function skipTarget(plr, reason)
+    if not plr then return end
+    skipped[plr.UserId] = tick() + S.SkipDuration
+    if currentTarget == plr then currentTarget = nil end
+    if HUD and HUD.flash then HUD.flash("skipped " .. plr.Name .. (reason and (" ("..reason..")") or "")) end
+    sendWebhook({
+        title = "Skipped Target",
+        description = "**"..plr.Name.."** skipped",
+        color = 0xf0a040,
+        fields = {
+            {name = "Reason", value = reason or "manual", inline = true},
+            {name = "Server", value = game.JobId, inline = true},
+        },
+    })
+end
+
+--[[ MODULE: Kill watch ]]
+local function stopKillWatch()
+    if killConn then killConn:Disconnect(); killConn = nil end
+end
+
+local function watchKill(plr)
+    stopKillWatch()
+    if not plr then return end
+    bountyBefore = readBountyNum()
+    local hum = getTgtHum(plr)
+    if not hum then return end
+    killConn = hum.Died:Connect(function()
+        local after = readBountyNum()
+        sendWebhook({
+            title = "Kill",
+            description = "**"..plr.Name.."** eliminated",
+            color = 0x50dc78,
+            fields = {
+                {name = "Bounty", value = tostring(bountyBefore or "?").." -> "..tostring(after or "?"), inline = true},
+                {name = "Server", value = game.JobId, inline = true},
+            },
+        })
+        if currentTarget == plr then currentTarget = nil end
+    end)
+end
+
+--[[ MODULE: Spectate (gated) ]]
+local function spectateTarget(plr)
+    if not S.SpectateTarget or not plr then return end
+    local th, my = getTgtHrp(plr), getHRP()
+    if th and my and (th.Position - my.Position).Magnitude <= S.SkillRange then return end
+    local hum = getTgtHum(plr)
+    if hum and Workspace.CurrentCamera then
+        pcall(function() Workspace.CurrentCamera.CameraSubject = hum end)
+    end
+end
+
+--[[ MODULE: DodgeSkills (pattern-based) ]]
+local DODGE_PAT = {"skill","attack","slash","punch","kick","grab","cast","charge","special","combo","barrage","beam","projectile","ability","technique","grip","tentacle","pull","push","stomp","shockwave","burst","explosion"}
+local dodgeConn = nil
+local function watchDodges(plr)
+    if dodgeConn then dodgeConn:Disconnect(); dodgeConn = nil end
+    if #S.DodgeSkills == 0 or not plr then return end
+    local hum = getTgtHum(plr)
+    local animator = hum and hum:FindFirstChildOfClass("Animator")
+    if not animator then return end
+    dodgeConn = animator.AnimationPlayed:Connect(function(track)
+        local an = track.Animation and track.Animation.Name or ""
+        if an == "" then return end
+        local anl = an:lower()
+        local anNorm = anl:gsub("[%s%.%-_]", "")
+        for _, d in ipairs(S.DodgeSkills) do
+            local dn = d:lower():gsub("[%s%.%-_]", "")
+            if anNorm:find(dn, 1, true) or anl:find(d:lower(), 1, true) then
+                pressKey(S.DodgeKey, 0); return
+            end
+        end
+        for _, pat in ipairs(DODGE_PAT) do
+            if anl:find(pat, 1, true) then pressKey(S.DodgeKey, 0); return end
+        end
+    end)
+end
+
+--[[ MODULE: SafeMode ]]
+local safeModeActive = false
+local function checkSafeMode()
+    local hum = getHum()
+    if not hum or hum.MaxHealth <= 0 then safeModeActive = false; return false end
+    local pct = (hum.Health / hum.MaxHealth) * 100
+    local en, lowP, highP = S.SafeMode[1], tonumber(S.SafeMode[2]) or 30, tonumber(S.SafeMode[3]) or 50
+    if not en then safeModeActive = false; return false end
+    if not safeModeActive and pct <= lowP then safeModeActive = true end
+    if safeModeActive and pct >= highP then safeModeActive = false end
+    return safeModeActive
+end
+
+--[[ MODULE: Approach ]]
+local approachConn, approachRef = nil, nil
+local function stopApproach()
+    approachRef = nil
+    if approachConn then approachConn:Disconnect(); approachConn = nil end
+end
+
+local function approachTarget(plr)
+    if approachRef == plr and approachConn then return end
+    stopApproach()
+    local myHrp, th = getHRP(), getTgtHrp(plr)
+    if not myHrp or not th then return end
+    approachRef = plr
+
+    if S.ApproachStyle == "Tween" then
+        local goal = CFrame.lookAt(th.Position - th.CFrame.LookVector * S.StopDistance, th.Position)
+        local dist = (myHrp.Position - goal.Position).Magnitude
+        TweenService:Create(myHrp, TweenInfo.new(math.max(dist / S.ApproachSpeed, 0.15), Enum.EasingStyle.Linear), {CFrame = goal}):Play()
+        return
+    end
+
+    approachConn = RunService.RenderStepped:Connect(function(dt)
+        local my   = getHRP()
+        local tgt  = getTgtHrp(plr)
+        local hum  = getHum()
+        if not my or not tgt or not hum or hum.Health <= 0 then stopApproach(); return end
+        local dist = (tgt.Position - my.Position).Magnitude
+        if dist <= S.StopDistance then my.Velocity = Vector3.zero; return end
+        local alpha = math.clamp(S.ApproachSpeed * dt / math.max(dist, 1), 0, 1)
+        my.Velocity = Vector3.zero
+        my.CFrame = CFrame.lookAt(my.Position:Lerp(tgt.Position, alpha), tgt.Position)
+    end)
+end
+
+--[[ MODULE: AimAssist ]]
+local restoreToken = 0
+local function aimPoint(th)
+    local lead = S.LeadTime > 0 and (th.AssemblyLinearVelocity * S.LeadTime) or Vector3.zero
+    return th.Position + lead + Vector3.new(0, S.AimHeightOffset, 0)
+end
+
+local function faceTarget(plr)
+    local my, th = getHRP(), getTgtHrp(plr)
+    if not my or not th then return end
+    local aim = aimPoint(th)
+    local cam = Workspace.CurrentCamera
+    local orig
+    if cam then orig = cam.CFrame; cam.CFrame = CFrame.lookAt(cam.CFrame.Position, aim) end
+    my.CFrame = CFrame.lookAt(my.Position, aim)
+    if S.RestoreCamera and cam and orig then
+        restoreToken = restoreToken + 1
+        local tok = restoreToken
+        task.delay(S.RestoreDelay, function() if cam and restoreToken == tok then cam.CFrame = orig end end)
+    end
+end
+
+local function touchBias(plr)
+    if not S.HitboxBias then return end
+    local my, th = getHRP(), getTgtHrp(plr)
+    if not my or not th then return end
+    pcall(function() firetouchinterest(th, my, 0) end)
+    pcall(function() firetouchinterest(th, my, 1) end)
+end
+
+local function isToolRemote(obj)
+    local p = obj and obj.Parent
+    while p and p ~= game do
+        if p:IsA("Tool") then return true end
+        p = p.Parent
+    end
+    return false
+end
+
+local function shouldRewriteRemote(obj)
+    local nm = tostring(obj.Name)
+    if #S.SkillRemotes > 0 then
+        for _, rn in ipairs(S.SkillRemotes) do
+            if nm == rn then return true end
+        end
+        return false
+    end
+    return isToolRemote(obj)
+end
+
+if S.AimAssist and hookmetamethod then
+    local old = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if not checkcaller() and currentTarget and (method == "FireServer" or method == "InvokeServer") then
+            if shouldRewriteRemote(self) then
+                local th, my = getTgtHrp(currentTarget), getHRP()
+                if th and my then
+                    local args = { ... }
+                    for i, a in ipairs(args) do
+                        local ta = typeof(a)
+                        if ta == "Vector3" then args[i] = (aimPoint(th) - my.Position).Unit
+                        elseif ta == "CFrame" then args[i] = CFrame.lookAt(my.Position, aimPoint(th)) end
+                    end
+                    return old(self, table.unpack(args))
+                end
+            end
+        end
+        return old(self, ...)
+    end)
+end
+
+--[[ MODULE: Combat ]]
+local CATS = { "Melee", "Blox Fruit", "Sword", "Gun" }
+local SLOT_ORDERS = {
+    ["Melee"] = {"C","X","Z"}, ["Blox Fruit"] = {"Z","X","C","V","F"},
+    ["Sword"] = {"X","Z"}, ["Gun"] = {"Z","X"},
+}
+local SLOT_INDEX = { Z=2, X=3, C=4, V=5, F=6 }
+local catIndex = 1
+local lastFire = {}
+local autoTools = { Melee = {}, ["Blox Fruit"] = {}, Sword = {}, Gun = {} }
+
+local MELEE_PAT = { "step","claw","fist","superhuman","karate","combat","fishman","dragon" }
+local SWORD_PAT = { "blade","sword","katana","saber","cutlass","trident","pole","yoru","shark saw","cursed" }
+local GUN_PAT   = { "gun","rifle","bow","kabucha","cannon","pistol","slingshot","acidum","bazooka" }
+local function classifyTool(name)
+    local n = name:lower()
+    for _, p in ipairs(MELEE_PAT) do if n:find(p, 1, true) then return "Melee" end end
+    for _, p in ipairs(GUN_PAT) do if n:find(p, 1, true) then return "Gun" end end
+    for _, p in ipairs(SWORD_PAT) do if n:find(p, 1, true) then return "Sword" end end
+    return "Blox Fruit"
+end
+
+local function refreshAutoTools()
+    local bp = LP:FindFirstChildOfClass("Backpack"); if not bp then return end
+    local fresh = { Melee = {}, ["Blox Fruit"] = {}, Sword = {}, Gun = {} }
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") then table.insert(fresh[classifyTool(t.Name)], t.Name) end
+    end
+    autoTools = fresh
+end
+task.spawn(function() while true do task.wait(10); pcall(refreshAutoTools) end end)
+
+local function toolNamesFor(cat)
+    local explicit = S.WeaponNames[cat]
+    if explicit and #explicit > 0 then return explicit end
+    return autoTools[cat] or {}
+end
+
+local function findTool(cat)
+    local char, bp = getChar(), LP:FindFirstChildOfClass("Backpack")
+    if not char then return nil end
+    for _, name in ipairs(toolNamesFor(cat)) do
+        local t = char:FindFirstChild(name) or (bp and bp:FindFirstChild(name))
+        if t and t:IsA("Tool") then return t end
+    end
+    return nil
+end
+
+local function equipTool(tool)
+    local hum, char = getHum(), getChar()
+    if not hum or not char or not tool then return false end
+    if tool.Parent == char then return true end
+    pcall(function() hum:EquipTool(tool) end)
+    local t0 = tick()
+    while tool.Parent ~= char and tick() - t0 < S.EquipTimeout do task.wait() end
+    return tool.Parent == char
+end
+
+local function slotReady(cat, slot)
+    return (tick() - (lastFire[cat .. ":" .. slot] or 0)) >= S.MinSlotGate
+end
+
+local function advanceCategory() catIndex = catIndex % #CATS + 1 end
+
+local function tryCast()
+    local cat = CATS[catIndex]
+    local wcfg = CFG.Weapons[cat]
+    if not wcfg or wcfg[1] == false then advanceCategory(); return false, 0.02 end
+    local order = SLOT_ORDERS[cat]; if not order then advanceCategory(); return false, 0.02 end
+    local tool = findTool(cat); if not tool then advanceCategory(); return false, 0.02 end
+    if not equipTool(tool) then advanceCategory(); return false, 0.02 end
+    for _, slot in ipairs(order) do
+        local sc = wcfg[SLOT_INDEX[slot]]
+        if sc and sc[1] == true and slotReady(cat, slot) then
+            local hold, delay = tonumber(sc[2]) or 0, tonumber(sc[3]) or 0.1
+            faceTarget(currentTarget)
+            touchBias(currentTarget)
+            pressKey(slot, hold)
+            lastFire[cat .. ":" .. slot] = tick()
+            return true, delay
+        end
+    end
+    advanceCategory()
+    return false, 0.02
+end
+
+--[[ MODULE: No-hit ]]
+local lastHealth, lastHealthAt = nil, 0
+local function resetNoHit(plr)
+    local hum = getTgtHum(plr)
+    lastHealth = hum and hum.Health or nil
+    lastHealthAt = tick()
+end
+local function checkNoHit()
+    if not currentTarget then return end
+    local hum = getTgtHum(currentTarget); if not hum then return end
+    if lastHealth == nil or math.abs(hum.Health - lastHealth) > 0.5 then
+        lastHealth = hum.Health; lastHealthAt = tick(); return
+    end
+    if tick() - lastHealthAt > S.NoHitTimeout then
+        skipTarget(currentTarget, "no-hit " .. S.NoHitTimeout .. "s")
+        lastHealthAt = tick()
+    end
+end
+
+--[[ MODULE: Race turn ]]
+task.spawn(function()
+    while true do
+        task.wait(2)
+        if currentTarget and not safeModeActive then
+            if S.AutoTurnV3 then pressKey(S.RaceTurnKeyV3, 0) end
+            if S.AutoTurnV4 then pressKey(S.RaceTurnKeyV4, 0) end
+        end
+    end
+end)
+
+--[[ MODULE: Hop + team ]]
+local function buildReexecQueue()
+    if S.ReexecMode == "url" and S.LoaderUrl ~= "" then
+        return ("loadstring(game:HttpGet(%q))()"):format(S.LoaderUrl)
+    elseif S.ReexecMode == "file" then
+        return ("loadstring(readfile(%q))()"):format(S.LoaderFile)
+    end
+    return nil
+end
+
+local function pickTeam()
+    local teamName = CFG.Team or "Pirates"
+    local data = getPlayerData(LP)
+    local tm = data and data:FindFirstChild("Team")
+    if tm and typeof(tm.Value) == "string" and tm.Value ~= "" then
+        if tm.Value:lower():find(teamName:lower(), 1, true) then return end
+    end
+    pcall(function()
+        local comm = RS:FindFirstChild("Remotes") and RS.Remotes:FindFirstChild("CommF_")
+        if comm then comm:InvokeServer("SetTeam", teamName) end
+    end)
+    task.wait(0.5)
+    pcall(function()
+        local pg = LP:FindFirstChild("PlayerGui")
+        local main = pg and pg:FindFirstChild("Main")
+        local teams = main and main:FindFirstChild("Team")
+        if teams then
+            for _, btn in ipairs(teams:GetDescendants()) do
+                if btn:IsA("TextButton") and btn.Text:lower():find(teamName:lower(), 1, true) then btn:Activate(); return end
+            end
+        end
+    end)
+end
+
+local function hopServer()
+    if HUD and HUD.flash then HUD.flash("hopping server...") end
+    sendWebhook({
+        title = "Server Hop",
+        description = "Hopping — no valid targets",
+        color = 0x4f8cff,
+        fields = {{name = "Server", value = game.JobId, inline = true}},
+    })
+    local q = buildReexecQueue()
+    pcall(function()
+        if q then
+            if syn and syn.queue_on_teleport then syn.queue_on_teleport(q)
+            elseif queue_on_teleport then queue_on_teleport(q) end
+        end
+    end)
+    task.wait(0.5)
+    pcall(function() TeleportSvc:Teleport(game.PlaceId, LP) end)
+end
+
+if S.AntiAFK then
+    LP.Idled:Connect(function()
+        pcall(function() VirtualUser:CaptureController(); VirtualUser:ClickButton2(Vector2.new()) end)
+    end)
+end
+
+local function onChar()
+    task.spawn(function()
+        task.wait(2)
+        pcall(pickTeam)
+    end)
+end
+if getChar() then onChar() end
+LP.CharacterAdded:Connect(onChar)
+LP.CharacterAdded:Connect(function(c)
+    local hum = c:WaitForChild("Humanoid", 10)
+    if hum then
+        hum.Died:Connect(function()
+            sendWebhook({
+                title = "You Died",
+                description = "Local player died",
+                color = 0xe05050,
+                fields = {{name = "Server", value = game.JobId, inline = true}},
+            })
+            currentTarget = nil; lastHealth = nil; safeModeActive = false
+            stopKillWatch()
+            if dodgeConn then dodgeConn:Disconnect(); dodgeConn = nil end
+            task.wait(3)
+        end)
+    end
+end)
+
+--[[ MODULE: HUD ]]
+HUD = { flash = function() end }
+local function buildUI()
+    local pg = LP:WaitForChild("PlayerGui")
+    local old = pg:FindFirstChild("BountyUI"); if old then old:Destroy() end
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "BountyUI"; gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = pg
+
+    local win = Instance.new("Frame")
+    win.Size = UDim2.new(0, 360, 0, 470)
+    win.Position = UDim2.new(0.5, -180, 0, 16)
+    win.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+    win.BorderSizePixel = 0; win.Parent = gui
+    Instance.new("UICorner", win).CornerRadius = UDim.new(0, 10)
+    local ws = Instance.new("UIStroke", win); ws.Color = Color3.fromRGB(34, 38, 46); ws.Thickness = 1
+
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 42)
+    header.BackgroundColor3 = Color3.fromRGB(20, 23, 28)
+    header.BorderSizePixel = 0; header.Parent = win
+    Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
+    local pad = Instance.new("Frame", header)
+    pad.Size = UDim2.new(1, 0, 0, 10); pad.Position = UDim2.new(0, 0, 1, -10)
+    pad.BackgroundColor3 = header.BackgroundColor3; pad.BorderSizePixel = 0
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -60, 1, 0); title.Position = UDim2.new(0, 16, 0, 0)
+    title.BackgroundTransparency = 1; title.Text = "AUTO BOUNTY"
+    title.TextColor3 = Color3.fromRGB(230, 235, 240)
+    title.Font = Enum.Font.GothamBold; title.TextSize = 14
+    title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = header
+
+    local dot = Instance.new("Frame")
+    dot.Size = UDim2.new(0, 8, 0, 8); dot.Position = UDim2.new(1, -22, 0.5, -4)
+    dot.BackgroundColor3 = Color3.fromRGB(80, 220, 120)
+    dot.BorderSizePixel = 0; dot.Parent = header
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+    local function makeRow(y, label)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -32, 0, 44); row.Position = UDim2.new(0, 16, 0, y)
+        row.BackgroundTransparency = 1; row.Parent = win
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, 0, 0, 14); lbl.BackgroundTransparency = 1
+        lbl.Text = label; lbl.TextColor3 = Color3.fromRGB(120, 128, 138)
+        lbl.Font = Enum.Font.Gotham; lbl.TextSize = 10
+        lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+        local val = Instance.new("TextLabel")
+        val.Size = UDim2.new(1, 0, 0, 24); val.Position = UDim2.new(0, 0, 0, 16)
+        val.BackgroundTransparency = 1; val.Text = "—"
+        val.TextColor3 = Color3.fromRGB(220, 226, 232)
+        val.Font = Enum.Font.GothamSemibold; val.TextSize = 15
+        val.TextXAlignment = Enum.TextXAlignment.Left; val.Parent = row
+        return val
+    end
+
+    local valBounty = makeRow(56, "YOUR BOUNTY")
+    local valTarget = makeRow(104, "CURRENT TARGET")
+    local valNext   = makeRow(152, "NEXT TARGET")
+    local valSafe   = makeRow(200, "SAFE MODE")
+    local valCap    = makeRow(248, "BOUNTY LOCK")
+
+    local pills = Instance.new("Frame")
+    pills.Size = UDim2.new(1, -32, 0, 60); pills.Position = UDim2.new(0, 16, 0, 308)
+    pills.BackgroundTransparency = 1; pills.Parent = win
+    local pl = Instance.new("UIListLayout", pills)
+    pl.FillDirection = Enum.FillDirection.Horizontal
+    pl.Padding = UDim.new(0, 6)
+    pl.HorizontalAlignment = Enum.HorizontalAlignment.Left
+
+    local pillLabels = {}
+    local SHORT = { ["Melee"]="MELEE", ["Blox Fruit"]="FRUIT", ["Sword"]="SWORD", ["Gun"]="GUN" }
+    for _, cat in ipairs(CATS) do
+        local b = Instance.new("Frame")
+        b.Size = UDim2.new(0, 78, 0, 32); b.BackgroundColor3 = Color3.fromRGB(28, 32, 38)
+        b.BorderSizePixel = 0; b.Parent = pills
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+        local l = Instance.new("TextLabel")
+        l.Size = UDim2.new(1, 0, 1, 0); l.BackgroundTransparency = 1
+        l.Text = SHORT[cat] or cat; l.TextColor3 = Color3.fromRGB(130, 136, 146)
+        l.Font = Enum.Font.GothamBold; l.TextSize = 11; l.Parent = b
+        pillLabels[cat] = { bg = b, label = l }
+    end
+
+    local skipBtn = Instance.new("TextButton")
+    skipBtn.Size = UDim2.new(1, -32, 0, 40); skipBtn.Position = UDim2.new(0, 16, 0, 378)
+    skipBtn.BackgroundColor3 = Color3.fromRGB(50, 60, 90)
+    skipBtn.BorderSizePixel = 0; skipBtn.Text = "SKIP CURRENT TARGET"
+    skipBtn.TextColor3 = Color3.fromRGB(235, 240, 250)
+    skipBtn.Font = Enum.Font.GothamBold; skipBtn.TextSize = 12
+    skipBtn.Parent = win
+    Instance.new("UICorner", skipBtn).CornerRadius = UDim.new(0, 6)
+    skipBtn.MouseButton1Click:Connect(function() if currentTarget then skipTarget(currentTarget, "manual") end end)
+    skipBtn.MouseEnter:Connect(function() skipBtn.BackgroundColor3 = Color3.fromRGB(62, 74, 110) end)
+    skipBtn.MouseLeave:Connect(function() skipBtn.BackgroundColor3 = Color3.fromRGB(50, 60, 90) end)
+
+    local status = Instance.new("TextLabel")
+    status.Size = UDim2.new(1, -32, 0, 20); status.Position = UDim2.new(0, 16, 1, -32)
+    status.BackgroundTransparency = 1; status.Text = "initializing"
+    status.TextColor3 = Color3.fromRGB(120, 128, 138)
+    status.Font = Enum.Font.Code; status.TextSize = 11
+    status.TextXAlignment = Enum.TextXAlignment.Left; status.Parent = win
+
+    HUD.valBounty, HUD.valTarget, HUD.valNext, HUD.valSafe, HUD.valCap = valBounty, valTarget, valNext, valSafe, valCap
+    HUD.pillLabels, HUD.status = pillLabels, status
+    HUD.flash = function(msg)
+        status.Text = msg
+        task.delay(2, function() if status.Text == msg then status.Text = "running" end end)
+    end
+end
+pcall(buildUI)
+
+local function readBounty()
+    pcall(function()
+        local data = getPlayerData(LP)
+        local db = data and data:FindFirstChild("Bounty")
+        if db then HUD._bounty = tostring(db.Value) end
+    end)
+    pcall(function()
+        local ls = LP:FindFirstChild("leaderstats")
+        local b = ls and ls:FindFirstChild("Bounty")
+        if b then HUD._bounty = tostring(b.Value) end
+    end)
+    local char = getChar()
+    if char then
+        local b = char:FindFirstChild("Bounty")
+        if b and b:IsA("IntValue") then HUD._bounty = tostring(b.Value) end
+    end
+    return HUD._bounty or "—"
+end
+
+local function capReached()
+    if not CFG.BountyLock or CFG.BountyLock[1] ~= true then return false end
+    local b = readBountyNum()
+    if not b then return false end
+    return b >= (tonumber(CFG.BountyLock[2]) or math.huge)
+end
+
+task.spawn(function()
+    while true do
+        task.wait(0.15)
+        if HUD.valBounty then
+            HUD.valBounty.Text = readBounty()
+            HUD.valTarget.Text = (currentTarget and currentTarget.Character)
+                and (currentTarget.Name .. "  ·  " .. string.format("%.1f", distanceTo(currentTarget)) .. " studs") or "—"
+            local nxt = peekNext(currentTarget)
+            HUD.valNext.Text = (nxt and nxt.Character)
+                and (nxt.Name .. "  ·  " .. string.format("%.1f", distanceTo(nxt)) .. " studs") or "—"
+            HUD.valSafe.Text = safeModeActive and "RETREATING" or (S.SafeMode[1] and "armed" or "off")
+            if CFG.BountyLock and CFG.BountyLock[1] then
+                HUD.valCap.Text = (capReached() and "CAP " or "")..tostring(CFG.BountyLock[2])
+            else
+                HUD.valCap.Text = "off"
+            end
+            for _, cat in ipairs(CATS) do
+                local p = HUD.pillLabels[cat]
+                if p then
+                    if CATS[catIndex] == cat then
+                        p.bg.BackgroundColor3 = Color3.fromRGB(66, 90, 160)
+                        p.label.TextColor3 = Color3.fromRGB(240, 245, 255)
+                    else
+                        p.bg.BackgroundColor3 = Color3.fromRGB(28, 32, 38)
+                        p.label.TextColor3 = Color3.fromRGB(130, 136, 146)
+                    end
+                end
+            end
+        end
+    end
+end)
+
+--[[ MODULE: Boot ]]
+local lastBountySeen = nil
+task.spawn(function()
+    while true do
+        task.wait(3)
+        local b = readBountyNum()
+        if b and lastBountySeen and b > lastBountySeen then
+            sendWebhook({
+                title = "Bounty Gained",
+                description = "Bounty increased",
+                color = 0x50dc78,
+                fields = {{name = "Bounty", value = tostring(lastBountySeen).." -> "..tostring(b), inline = true}},
+            })
+        end
+        if b then lastBountySeen = b end
+    end
+end)
+
+task.spawn(function()
+    while true do
+        local ok, err = pcall(function()
+            local safe = checkSafeMode()
+            local capped = capReached()
+
+            if capped then
+                stopApproach()
+                currentTarget = nil
+                noTargetsSince = nil
+                if HUD and HUD.status and HUD.status.Text == "running" then HUD.status.Text = "bounty cap reached" end
+                return
+            end
+
+            if not currentTarget or not isPvPFlagged(currentTarget) then
+                local prev = currentTarget
+                currentTarget = acquire()
+                if currentTarget ~= prev then
+                    resetNoHit(currentTarget)
+                    watchDodges(currentTarget)
+                    watchKill(currentTarget)
+                end
+            end
+
+            if currentTarget then
+                noTargetsSince = nil
+                if safe then
+                    local my, th = getHRP(), getTgtHrp(currentTarget)
+                    if my and th then my.Velocity = (my.Position - th.Position).Unit * 60 end
+                else
+                    approachTarget(currentTarget)
+                    spectateTarget(currentTarget)
+                    local my, th = getHRP(), getTgtHrp(currentTarget)
+                    if my and th and (th.Position - my.Position).Magnitude <= S.SkillRange then
+                        checkNoHit()
+                    end
+                end
+            else
+                stopApproach()
+                if not noTargetsSince then noTargetsSince = tick() end
+                if tick() - noTargetsSince >= S.NoTargetsHopDelay then
+                    noTargetsSince = nil; hopServer(); task.wait(3)
+                end
+            end
+        end)
+        if not ok then warn("[Bounty] " .. tostring(err)) end
+        task.wait(0.08)
+    end
+end)
+
+task.spawn(function()
+    while true do
+        local ok, err = pcall(function()
+            if not currentTarget then task.wait(0.1); return end
+            if safeModeActive or capReached() then task.wait(0.1); return end
+            local my, th = getHRP(), getTgtHrp(currentTarget)
+            if not my or not th then return end
+            if (th.Position - my.Position).Magnitude > S.SkillRange then return end
+            local fired, delay = tryCast()
+            if fired and delay > 0 then task.wait(delay) end
+        end)
+        if not ok then warn("[Combat] " .. tostring(err)) end
+    end
+end)
+
+sendWebhook({
+    title = "Auto Bounty Started",
+    description = "Script loaded",
+    color = 0x50dc78,
+    fields = {
+        {name = "Player", value = LP.Name, inline = true},
+        {name = "Server", value = game.JobId, inline = true},
+    },
+})
+
+if HUD and HUD.flash then HUD.flash("running · v11") end
